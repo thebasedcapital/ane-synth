@@ -1,0 +1,17 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+midir = "0.10"
+cpal = "0.15"
+ringbuf = "0.4"
+cc = "1"
+ratatui = "0.29"
+crossterm = "0.28"
+half = "2"
+clap = { version = "4", features = ["derive"] }

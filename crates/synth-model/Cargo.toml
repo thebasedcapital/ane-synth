@@ -1,0 +1,8 @@
+[package]
+name = "synth-model"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ane-bridge = { path = "../ane-bridge" }
+half = { workspace = true }

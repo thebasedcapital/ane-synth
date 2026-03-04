@@ -1,0 +1,25 @@
+[package]
+name = "ane-synth-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+synth-engine = { path = "../synth-engine" }
+ane-bridge = { path = "../ane-bridge" }
+synth-model = { path = "../synth-model" }
+ratatui = { workspace = true }
+crossterm = { workspace = true }
+midir = { workspace = true }
+half = { workspace = true }
+clap = { workspace = true }
+
+[build-dependencies]
+cc = { workspace = true }
+
+[[bin]]
+name = "ane-synth"
+path = "src/main.rs"
+
+[[bin]]
+name = "ane-bench"
+path = "src/bench.rs"

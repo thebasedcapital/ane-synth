@@ -1,0 +1,12 @@
+[package]
+name = "synth-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ane-bridge = { path = "../ane-bridge" }
+synth-model = { path = "../synth-model" }
+midir = { workspace = true }
+cpal = { workspace = true }
+ringbuf = { workspace = true }
+half = { workspace = true }

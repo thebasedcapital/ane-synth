@@ -1,0 +1,10 @@
+[package]
+name = "ane-bridge"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+half = { workspace = true }
+
+[build-dependencies]
+cc = { workspace = true }
