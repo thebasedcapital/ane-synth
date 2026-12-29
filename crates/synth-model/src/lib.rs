@@ -13,6 +13,8 @@
 
 use half::f16;
 
+pub mod timbre_dna;
+
 /// Number of harmonic partials predicted per voice per temporal frame.
 pub const N_HARMONICS: usize = 64;
 /// Number of spectral noise filter bands (DDSP filtered noise synthesizer).

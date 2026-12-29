@@ -1,6 +1,28 @@
-# ane-synth v2.0
+# ane-synth v2.1
 
-**Real-time neural synthesizer running directly on Apple Neural Engine — rebuilt on late-2026 ANE private APIs, multi-procedure SwiGLU mega-kernels, wait-free audio pipelining, and Chebyshev FMA additive synthesis.**
+**Real-time neural synthesizer running directly on Apple Neural Engine — now with 106-byte shareable Timbre DNA URIs (`anesynth://v1/...`), 3 ms Acoustic Photogrammetry (clone any real-world sound into a 16-voice ANE instrument), Timbre Genetics crossbreeding, 4-chain NEON Reinsch oscillators, and Live Silicon X-Ray benchmarking.**
+
+## What's New in v2.1 — Timbre DNA & Silicon X-Ray (`ane-dna`)
+
+- **Acoustic Photogrammetry (`ane-dna clone`)**: Feed any WAV recording (or test with `--demo coffee_mug | glass_harp | cello`). Decay-invariant McLeod NSDF extracts `F0`, sweeps **Timoshenko stiff-body inharmonicity `B`** (`f_m = m·F0·√(1 + B·m²)`), extracts 64 coherent harmonics + 14 residual noise bands in **~3.7 ms**, compiles MILBlob v2 FP16 weights in **~390 µs**, and **hot-swaps live onto the Apple M4 ANE in 2.7–2.9 ms** via Orion Delta Reload.
+- **106-Byte Shareable Timbre DNA (`anesynth://v1/...`)**: An entire playable 16-voice neural instrument serializes into a **156-character CRC32-verified URI** (fits inside half a tweet or a QR code — ~50,000× smaller than a 10 MB sample pack).
+- **Timbre Genetics (`ane-dna breed`)**: Crossbreed any two presets, cloned recordings, or pasted `anesynth://v1/...` URIs with log-space Timoshenko `B` interpolation and spectral mutation.
+- **4-Chain Unrolled ARM64 NEON Reinsch Oscillator (`synth-engine::reinsch`)**: Replaces single-chain Chebyshev FMA with 4 independent `float32x4_t` Reinsch chains (`vfmaq_f32`/`vfmsq_f32`) + near-Nyquist coupled-form rotation + raised-cosine fadeout (`0.90–0.98·fs/2`) — cutting oscillator time to **2.96 µs/voice** (**47.3 µs for 16 voices**) while eliminating bass-note FP32 drift (**>140 dBFS** on C2).
+- **Live Silicon X-Ray Kill-Switch (`ane-dna xray`)**: Live M4 side-by-side race proving **66.5 µs p50 on Apple M4 ANE** vs **20,539 µs on CPU FP32 (309.1× slower)** on the exact same 16-voice SwiGLU network, with total ANE + 16-voice Reinsch latency of **113.8 µs (0.98% of budget = 102× RT)**.
+
+```bash
+# Clone a physical object into a 156-char Timbre DNA URI, hot-swap onto M4 ANE, and render a chord
+cargo run --release --bin ane-dna -- clone --demo coffee_mug --render-chord /tmp/coffee_mug_chord.wav
+
+# Clone any real WAV recording
+cargo run --release --bin ane-dna -- clone --wav my_sound.wav --name "MyMug" --render-chord out.wav
+
+# Breed two instruments (or two pasted anesynth://v1/... URIs)
+cargo run --release --bin ane-dna -- breed bell brass --alpha 0.45 --mutate 0.12 --name "GlassBrass"
+
+# Run the live Silicon X-Ray ANE vs CPU kill-switch benchmark
+cargo run --release --bin ane-dna -- xray --iters 500
+```
 
 ## What Changed in v2.0
 

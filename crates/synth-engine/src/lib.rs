@@ -9,6 +9,8 @@
 //!                 └── Chebyshev FMA Additive + Filtered Noise + Stereo Bus -> CoreAudio
 
 use std::sync::Arc;
+
+pub mod reinsch;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 

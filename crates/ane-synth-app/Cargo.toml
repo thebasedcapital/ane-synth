@@ -23,3 +23,7 @@ path = "src/main.rs"
 [[bin]]
 name = "ane-bench"
 path = "src/bench.rs"
+
+[[bin]]
+name = "ane-dna"
+path = "src/dna.rs"
