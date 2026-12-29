@@ -13,6 +13,7 @@
 
 use half::f16;
 
+pub mod mil_v3;
 pub mod timbre_dna;
 
 /// Number of harmonic partials predicted per voice per temporal frame.

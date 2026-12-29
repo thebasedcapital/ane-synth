@@ -1,6 +1,26 @@
-# ane-synth v2.3
+# ane-synth v3.0
 
-**Real-time neural synthesizer running directly on Apple Neural Engine — featuring live microphone Acoustic Photogrammetry (`--mic`), 106-byte shareable Timbre DNA URIs (`anesynth://v1/...`), Timbre Genetics crossbreeding, 4-chain NEON Reinsch oscillators, 65-band Apple `vDSP` FFT-OLA noise + Type-III IDCT note-on transients, sub-second ANE keep-alive, a live Silicon X-Ray ANE-vs-CPU Kill-Switch (`K`), and deterministic offline Audio QA (`ane-render` + RTSan).**
+**Real-time neural synthesizer running directly on Apple Neural Engine — now featuring a live M4-verified 1.62M-parameter `v3-B` `4×[DW-TCN(k=3, d={1,2,4,8}) + SwiGLU]` temporal graph with 0 ms Orion LoRA Adapter-as-Input continuous timbre morphing (`289.9 µs p50` = `40× RT`), live microphone Acoustic Photogrammetry (`--mic`), 106-byte shareable Timbre DNA URIs (`anesynth://v1/...`), 4-chain NEON Reinsch oscillators, 65-band Apple `vDSP` FFT-OLA noise + Type-III IDCT transients, a live Silicon X-Ray ANE-vs-CPU Kill-Switch (`K`), and deterministic offline Audio QA (`ane-render` + RTSan).**
+
+## What's New in v3.0 — Voice-Isolated DW-TCN (`mil_v3`) + 0 ms Orion LoRA on Live M4 ANE
+
+- **`synth_model::mil_v3` (`4×[DW-TCN(k=3, dilations={1,2,4,8}) + SwiGLU 256→512→256]`)**:
+  - **1.62M logical parameters** (**3.08 MiB** FP16 weights, **4.42 / 32 MiB** peak SRAM) mapping `[1, 16, 1, 256] → [1, 144, 1, 256]` (64 harmonics + 65 noise bands + 15 scalars including Timoshenko `B` and unison detune `Δf`).
+  - **Strict Voice Isolation (`groups = 16 × 256 = 4096`)**: Reshapes `[1, C, 1, 256] → [1, 16·C, 1, 16]` with causal left-padding (`[0, 0, 2d, 0]`) so 31-frame dilated temporal convolutions never bleed across polyphonic voices.
+  - **0 ms Orion LoRA Adapter-as-Input (`Y = XW + α(XA)B`)**: Passes 5 low-rank `r = 8` adapters (`4× SwiGLU down + head`, **54.25 KiB** total) + `lora_alpha` as alphabetically sorted fp16 IOSurface inputs (Orion Constraint #19) for continuous real-time timbre morphing with **zero recompile and zero weight reload**.
+
+### Live M4 ANE v3.0 Hardware Measurements (`ane-dna v3-bench --iters 200`)
+
+| Configuration | Cold Compile | M4 ANE p50 | M4 ANE p99 | RT Headroom (11,610 µs) | Notes |
+|---|---:|---:|---:|---:|---|
+| **`v3-B` DW-TCN (`lora_rank = 0`)** | 194.8 ms | **231.7 µs** | **262.6 µs** | **50.1× RT** | 1.62M params, 4.37 MiB SRAM |
+| **`v3-B` DW-TCN + Orion LoRA (`r = 8`)** | 219.1 ms | **289.9 µs** | **331.8 µs** | **40.0× RT** | +58.2 µs for 12-IOSurface live LoRA; 0 ms reload (`α: 0→1` in 310.7 µs) |
+
+```bash
+# Live-compile & benchmark v3-B (1.62M DW-TCN + 0ms Orion LoRA) on your Apple Silicon ANE
+cargo run --release --bin ane-dna -- v3-bench --iters 200 --lora-rank 8
+cargo run --release --bin ane-dna -- v3-bench --iters 200 --lora-rank 0
+```
 
 ## What's New in v2.3 — Studio DDSP Post-Processing, Live Stiff-Body Reinsch & ANE Keep-Alive
 

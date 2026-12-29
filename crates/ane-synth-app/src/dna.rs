@@ -78,6 +78,13 @@ enum Cmd {
         #[arg(long, default_value_t = 300)]
         iters: usize,
     },
+    /// Live M4 ANE benchmark for v3-B: 4x[DW-TCN(k=3,d={1,2,4,8})+SwiGLU] (1.62M params) + 0ms Orion LoRA
+    V3Bench {
+        #[arg(long, default_value_t = 200)]
+        iters: usize,
+        #[arg(long, default_value_t = 8)]
+        lora_rank: usize,
+    },
 }
 
 fn resolve_dna(spec: &str) -> Result<TimbreDna, String> {
@@ -488,6 +495,147 @@ fn run_silicon_xray(iters: usize) {
     println!("    ANE + 16v + Noise OLA : {total_ane_us:>8.1} µs ({:.2}% of budget = {:.0}x RT)", 100.0 * total_ane_us / budget_us, budget_us / total_ane_us.max(0.1));
 }
 
+fn run_v3_bench(iters: usize, lora_rank: usize) {
+    use synth_model::mil_v3::{ANE_SRAM_BUDGET_BYTES, V3Config, generate_mil_v3};
+
+    let info = AneKernel::device_info();
+    let cfg = V3Config {
+        lora_rank,
+        ..V3Config::default()
+    };
+    let model = generate_mil_v3(&cfg, 0x3000_0001).expect("v3-B MIL generation failed");
+
+    println!("╔══════════════════════════════════════════════════════════════════════════╗");
+    println!("║       ANE-SYNTH v3.0 — LIVE M4 ANE DW-TCN + ORION LoRA BENCHMARK        ║");
+    println!("╠══════════════════════════════════════════════════════════════════════════╣");
+    println!(
+        "║ Hardware: {:<12} | ANE Cores: {:<2} | LoRA Rank: {:<2} | Params: {:.2}M      ║",
+        info.architecture,
+        info.num_cores,
+        lora_rank,
+        model.logical_params as f64 / 1e6
+    );
+    println!("╚══════════════════════════════════════════════════════════════════════════╝");
+    println!(
+        "  Graph: 4x[DW-TCN(k=3, d={{1,2,4,8}}, groups={}) + SwiGLU 256->512->256]",
+        cfg.dw_groups()
+    );
+    println!(
+        "  I/O: [1, 16, 1, 256] -> [1, 144, 1, 256] (64H + 65N + 15S) | RF: {} frames",
+        cfg.receptive_field()
+    );
+    println!(
+        "  Budget: {:.2} MiB weights | {:.2} KiB LoRA IOSurface | {:.2} / {:.0} MiB SRAM",
+        model.logical_weight_bytes as f64 / (1024.0 * 1024.0),
+        model.lora_iosurface_bytes as f64 / 1024.0,
+        model.estimated_sram_bytes as f64 / (1024.0 * 1024.0),
+        ANE_SRAM_BUDGET_BYTES as f64 / (1024.0 * 1024.0)
+    );
+
+    if !AneKernel::available() {
+        println!("  ANE unavailable on this host.");
+        return;
+    }
+
+    let in_sizes: Vec<usize> = model
+        .inputs_alphabetical
+        .iter()
+        .map(|i| i.padded_iosurface_bytes)
+        .collect();
+    let out_bytes = ((model.output_byte_size + 16383) / 16384) * 16384;
+
+    let t_compile = Instant::now();
+    let kernel = match AneKernel::compile(
+        model.mil_text.as_bytes(),
+        Some(&model.weight_blob),
+        &in_sizes,
+        &[out_bytes],
+    ) {
+        Some(k) => k,
+        None => {
+            eprintln!("  v3-B ANE compile returned None (check MIL constraints or groups size).");
+            return;
+        }
+    };
+    let compile_ms = t_compile.elapsed().as_secs_f64() * 1e3;
+
+    // Populate all inputs (x_in + LoRA adapters A, B + lora_alpha)
+    let mut alpha_idx: Option<usize> = None;
+    for (idx, spec) in model.inputs_alphabetical.iter().enumerate() {
+        let elems = spec.byte_size / 2;
+        if spec.name == "lora_alpha" {
+            alpha_idx = Some(idx);
+            kernel.with_input_f16_mut(0, idx, elems, |buf| buf.fill(f16::from_f32(0.0)));
+        } else if spec.name == "x_in" {
+            kernel.with_input_f16_mut(0, idx, elems, |buf| {
+                for (i, slot) in buf.iter_mut().enumerate() {
+                    *slot = f16::from_f32(((i % 17) as f32 - 8.0) * 0.05);
+                }
+            });
+        } else {
+            kernel.with_input_f16_mut(0, idx, elems, |buf| {
+                for (i, slot) in buf.iter_mut().enumerate() {
+                    *slot = f16::from_f32(if (i % 7) == 0 { 0.15 } else { -0.05 });
+                }
+            });
+        }
+    }
+
+    // Warmup
+    for _ in 0..30 {
+        if !kernel.eval_daemon(0, 0) {
+            eprintln!("  v3-B ANE eval_daemon failed during warmup.");
+            return;
+        }
+    }
+
+    // Measure 0 ms Orion LoRA morph delta (alpha=0.0 vs alpha=1.0, ZERO recompile!)
+    let mut out_a0 = vec![0.0f32; 144];
+    kernel.with_output_f16(0, 0, 144 * 256, |out| {
+        for c in 0..144 {
+            out_a0[c] = out[c * 256].to_f32();
+        }
+    });
+
+    let mut lora_delta_max = 0.0f32;
+    let mut lora_morph_us = 0.0f64;
+    if let Some(aidx) = alpha_idx {
+        let tm = Instant::now();
+        kernel.with_input_f16_mut(0, aidx, 1, |buf| buf[0] = f16::from_f32(1.0));
+        let _ = kernel.eval_daemon(0, 0);
+        lora_morph_us = tm.elapsed().as_secs_f64() * 1e6;
+        kernel.with_output_f16(0, 0, 144 * 256, |out| {
+            for c in 0..144 {
+                let d = (out[c * 256].to_f32() - out_a0[c]).abs();
+                if d > lora_delta_max {
+                    lora_delta_max = d;
+                }
+            }
+        });
+    }
+
+    // Timed steady-state eval loop
+    let mut times = Vec::with_capacity(iters);
+    for _ in 0..iters {
+        let t = Instant::now();
+        let _ = kernel.eval_daemon(0, 0);
+        times.push(t.elapsed().as_secs_f64() * 1e6);
+    }
+    times.sort_by(|a, b| a.total_cmp(b));
+    let p50 = times[times.len() / 2];
+    let p99 = times[(times.len() * 99) / 100];
+    let budget_us = 11_610.0;
+
+    println!("\n  [LIVE M4 ANE v3-B RESULTS ({iters} iters)]");
+    println!("    Cold MIL Compile      : {compile_ms:>8.1} ms");
+    println!("    ANE Eval (p50 / p99)  : {p50:>8.1} µs p50 | {p99:>6.1} µs p99 | {:.1}x RT headroom", budget_us / p50.max(0.1));
+    if alpha_idx.is_some() {
+        println!(
+            "    0ms Orion LoRA Morph  : {lora_morph_us:>8.1} µs (alpha 0->1, max |Δy| = {lora_delta_max:.4}, ZERO reload!)"
+        );
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
     match cli.cmd {
@@ -542,6 +690,9 @@ fn main() {
         }
         Cmd::Xray { iters } => {
             run_silicon_xray(iters);
+        }
+        Cmd::V3Bench { iters, lora_rank } => {
+            run_v3_bench(iters, lora_rank);
         }
     }
 }
