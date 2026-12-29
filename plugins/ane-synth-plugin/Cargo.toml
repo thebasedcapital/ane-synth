@@ -1,0 +1,32 @@
+[package]
+name = "ane-synth-plugin"
+version = "3.2.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "ane-synth v3.2 audio plugin (CLAP, VST3, AUv2, AUv3) with dual ANE/CoreML inference backends"
+publish = false
+
+[lib]
+name = "ane_synth_plugin"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["clap", "vst3", "standalone", "coreml"]
+
+clap = ["truce/clap"]
+vst3 = ["truce/vst3"]
+au2 = ["truce/au2"]
+au3 = ["truce/au3"]
+standalone = ["truce/standalone"]
+
+coreml = []
+private-ane = ["dep:libc"]
+
+dist-developer-id = ["clap", "vst3", "au2", "coreml", "private-ane"]
+dist-app-store = ["au3", "coreml"]
+
+[dependencies]
+truce = { version = "1.0", default-features = false }
+libc = { version = "0.2", optional = true }
+synth-engine = { path = "../../crates/synth-engine" }
+synth-model = { path = "../../crates/synth-model" }

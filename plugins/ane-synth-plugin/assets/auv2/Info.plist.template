@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>com.anesynth.ane-synth.auv2</string>
+  <key>CFBundleName</key><string>ANE Synth</string>
+  <key>CFBundlePackageType</key><string>BNDL</string>
+  <key>CFBundleShortVersionString</key><string>3.2.0</string>
+  <key>AudioComponents</key>
+  <array>
+    <dict>
+      <key>name</key><string>ANE Synth Audio: ANE Synth (AUv2)</string>
+      <key>type</key><string>aumu</string>
+      <key>subtype</key><string>Ane2</string>
+      <key>manufacturer</key><string>AnSy</string>
+      <key>version</key><integer>197120</integer>
+      <key>sandboxSafe</key><false/>
+    </dict>
+  </array>
+</dict>
+</plist>

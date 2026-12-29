@@ -11,7 +11,9 @@
 use std::sync::Arc;
 
 pub mod ddsp_post;
+pub mod midi2_mpe;
 pub mod reinsch;
+pub mod rt_scheduler;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 

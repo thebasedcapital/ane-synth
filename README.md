@@ -1,6 +1,21 @@
-# ane-synth v3.1
+# ane-synth v3.2
 
-**Real-time neural synthesizer running directly on Apple Neural Engine — featuring a live M4-verified 1.62M-parameter `v3-B` `4×[DW-TCN(k=3, d={1,2,4,8}) + SwiGLU]` temporal graph with 0 ms Orion LoRA Adapter-as-Input continuous timbre morphing (`289.9 µs p50` = `40× RT`), an MLX FP32→FP16 QAT training + MILBlob v2 `.anesynth` bundle pipeline (`train/` + `schema/`), a 120 Hz raw `CAMetalLayer` 64-harmonic 3D waterfall + zero-lag XY morph pad GUI (`gui/`), Split CI (`macos-15` + bare-metal M4 ANE canary), live microphone Acoustic Photogrammetry (`--mic`), 106-byte shareable Timbre DNA URIs (`anesynth://v1/...`), 4-chain NEON Reinsch oscillators, 65-band Apple `vDSP` FFT-OLA noise + Type-III IDCT transients, a live Silicon X-Ray ANE-vs-CPU Kill-Switch (`K`), and deterministic offline Audio QA (`ane-render` + RTSan).**
+**Real-time neural synthesizer running directly on Apple Neural Engine — featuring a live M4-verified 1.62M-parameter `v3-B` `4×[DW-TCN(k=3, d={1,2,4,8}) + SwiGLU]` temporal graph with 0 ms Orion LoRA Adapter-as-Input continuous timbre morphing (`289.9 µs p50` = `40× RT`), macOS Real-Time Audio Workgroup scheduling (`THREAD_TIME_CONSTRAINT_POLICY` → `os_workgroup_join` + `SYNC_POLICY_FIXED_PRIORITY` Mach semaphore), MIDI 2.0 / MPE + Scala `.scl` microtonal LUT + `0xF8` Clock PLL, CLAP/VST3/AUv2/AUv3 DAW plugin wrapper (`plugins/ane-synth-plugin`), MLX FP32→FP16 QAT training + MILBlob v2 `.anesynth` bundle pipeline (`train/` + `schema/`), 120 Hz raw `CAMetalLayer` 64-harmonic 3D waterfall + zero-lag XY morph pad GUI (`gui/`), Split CI (`macos-15` + bare-metal M4 ANE canary), live microphone Acoustic Photogrammetry (`--mic`), 106-byte shareable Timbre DNA URIs (`anesynth://v1/...`), 4-chain NEON Reinsch oscillators, 65-band Apple `vDSP` FFT-OLA noise + Type-III IDCT transients, a live Silicon X-Ray ANE-vs-CPU Kill-Switch (`K`), and deterministic offline Audio QA (`ane-render` + RTSan).**
+
+## What's New in v3.2 — macOS RT Workgroups, MIDI 2.0 / MPE & CLAP/VST3/AUv2/AUv3 DAW Plugin
+
+- **Real-Time Audio Workgroup Scheduler (`synth_engine::rt_scheduler`)**:
+  - Enforces strict **`THREAD_TIME_CONSTRAINT_POLICY` → `os_workgroup_join`** (`kAudioDevicePropertyIOThreadOSWorkgroup`) ordering at compile time via an unforgeable `RtTimeConstraintApplied` proof token.
+  - **`SYNC_POLICY_FIXED_PRIORITY` Mach Semaphore** (`MachSemaphore` / `RtSignal`) for zero-lock, zero-alloc CoreAudio RT-to-ANE wakeups.
+  - **Dynamic Host-Buffer Decoupling (`32..=512`)** over a cache-line-padded 4096-frame `SpscStereoRing` handling non-power-of-two AirPods buffers against ANE hops (`H = 256` @ 44.1/48 kHz, `H = 512` @ 96 kHz) with ~450 µs prefetch.
+  - **Sample-Accurate MIDI Sub-Buffer Splitting** (zero-alloc) + **Lock-Free 4-Voice 3 ms Raised-Cosine Dying/Fadeout Pool** for click-free voice stealing.
+- **MIDI 2.0, MPE, Microtonal Tuning & Clock PLL (`synth_engine::midi2_mpe`)**:
+  - Lock-free 1024-slot UMP SPSC ring buffer + MIDI 2.0 `MT=0x4` decoder (16-bit velocity, 32-bit per-note pitch bend, `Pitch 7.9`, `Pitch 7.25`).
+  - MPE Lower/Upper Zone state machine (RPN 6 MCM, ±48 st member bend, CC74 slide, Channel Pressure Z, strict NoteOn state reset).
+  - Scala `.scl` parser → lock-free 128-entry `AtomicTuningLut` + ODDSound `MtsEspClientHook` (channel `None` in MPE mode) + `0xF8` 24-PPQN MIDI Clock PLL.
+  - 16-channel `[1, 16, 1, 256]` FP16 ANE control tensor packer splitting `base_pitch` (`ch 0`) and `bend_offset` (`ch 1`) to preserve sub-cent FP16 precision (`< 0.0001 st` error on 1-cent offsets).
+- **CLAP / VST3 / AUv2 (`Ane2`) / AUv3 (`Ane3`) DAW Plugin (`plugins/ane-synth-plugin/`)**:
+  - Dual `AneBackend` trait separating unsandboxed Developer ID `PrivateAneBackend` (runtime `dlopen` probe) from sandbox-safe `CoreMlBackend` (`.mlmodelc` + `MLComputeUnitsCPUAndNeuralEngine` + `MLState` for AUv3 / Mac App Store), with distinct `Ane2` / `Ane3` `Info.plist` + entitlements templates and `scripts/package_plugins.sh`.
 
 ## What's New in v3.1 — MLX Training & MILBlob v2 Exporter, `.anesynth` Bundle Schema, 120 Hz Metal GUI & Split CI
 

@@ -1,0 +1,24 @@
+[vendor]
+name = "ANE Synth Audio"
+id = "com.anesynth"
+url = "https://github.com/thebasedcapital/ane-synth"
+email = "support@anesynth.audio"
+au_manufacturer = "AnSy"
+
+[[plugin]]
+name = "ane-synth"
+display_name = "ANE Synth"
+crate = "ane-synth-plugin"
+version = "3.2.0"
+category = "instrument"
+
+# Distinct AU subtypes so AUv2 and AUv3 coexist cleanly in Logic Pro.
+fourcc = "Ane2"
+au3_subtype = "Ane3"
+au_tag = "Synthesizers"
+
+resources = ["models/ane_synth_v3.mlmodelc"]
+
+[packaging]
+formats = ["clap", "vst3", "au2", "au3"]
+universal = true
