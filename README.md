@@ -1,6 +1,24 @@
-# ane-synth v3.0
+# ane-synth v3.1
 
-**Real-time neural synthesizer running directly on Apple Neural Engine — now featuring a live M4-verified 1.62M-parameter `v3-B` `4×[DW-TCN(k=3, d={1,2,4,8}) + SwiGLU]` temporal graph with 0 ms Orion LoRA Adapter-as-Input continuous timbre morphing (`289.9 µs p50` = `40× RT`), live microphone Acoustic Photogrammetry (`--mic`), 106-byte shareable Timbre DNA URIs (`anesynth://v1/...`), 4-chain NEON Reinsch oscillators, 65-band Apple `vDSP` FFT-OLA noise + Type-III IDCT transients, a live Silicon X-Ray ANE-vs-CPU Kill-Switch (`K`), and deterministic offline Audio QA (`ane-render` + RTSan).**
+**Real-time neural synthesizer running directly on Apple Neural Engine — featuring a live M4-verified 1.62M-parameter `v3-B` `4×[DW-TCN(k=3, d={1,2,4,8}) + SwiGLU]` temporal graph with 0 ms Orion LoRA Adapter-as-Input continuous timbre morphing (`289.9 µs p50` = `40× RT`), an MLX FP32→FP16 QAT training + MILBlob v2 `.anesynth` bundle pipeline (`train/` + `schema/`), a 120 Hz raw `CAMetalLayer` 64-harmonic 3D waterfall + zero-lag XY morph pad GUI (`gui/`), Split CI (`macos-15` + bare-metal M4 ANE canary), live microphone Acoustic Photogrammetry (`--mic`), 106-byte shareable Timbre DNA URIs (`anesynth://v1/...`), 4-chain NEON Reinsch oscillators, 65-band Apple `vDSP` FFT-OLA noise + Type-III IDCT transients, a live Silicon X-Ray ANE-vs-CPU Kill-Switch (`K`), and deterministic offline Audio QA (`ane-render` + RTSan).**
+
+## What's New in v3.1 — MLX Training & MILBlob v2 Exporter, `.anesynth` Bundle Schema, 120 Hz Metal GUI & Split CI
+
+- **MLX Training & MILBlob v2 Exporter (`train/train_mlx.py`, `train/export_milblob.py`, `schema/anesynth_bundle.schema.json`)**:
+  - **MILBlob v2 binary writer/reader** matching our M4-verified `0xDEADBEEF` 64-byte chunk header + 64-byte file header format, with self-testing roundtrip (`python3 train/export_milblob.py --self-test`).
+  - **MLX FP32 Multi-Resolution STFT training pipeline** with OrchideaSOL `Needed digital retuning == TRUE` dataset filtering, final-15% STE FP16 clamp (`[-1e4, 1e4]`) QAT, and JSON Schema Draft 2020-12 `.anesynth` bundle export (`python3 train/train_mlx.py --dry-check`).
+- **120 Hz Native Metal / SwiftUI GUI (`gui/WaterfallRenderer.metal`, `gui/AneSynthView.swift`)**:
+  - **64-Harmonic 3D GPU Ring-Buffer Waterfall** (zero index buffer, Apple Silicon TBDR friendly) + **Zero-Lag XY Timbre Morph Pad** rendered via raw `CAMetalLayer` (`maximumDrawableCount = 2`), 120 Hz `CADisplayLink`, and immediate `NSEvent` draw.
+  - **Rootless Apple Silicon ANE Telemetry HUD** streaming live `AppleCLPC` ANE power via `macmon pipe -i 250`.
+- **Split CI Workflow (`.github/workflows/ci.yml`)**:
+  - Hosted `macos-15` runner executes `cargo test --workspace`, deterministic `ane-render` Audio QA, and Python MLX/MILBlob/schema checks.
+  - Optional `self-hosted` bare-metal Apple Silicon M4 job runs the live ANE `v3-bench` canary.
+
+```bash
+# Verify MILBlob v2 binary roundtrip & MLX training/bundle dry-check
+python3 train/export_milblob.py --self-test
+python3 train/train_mlx.py --dry-check
+```
 
 ## What's New in v3.0 — Voice-Isolated DW-TCN (`mil_v3`) + 0 ms Orion LoRA on Live M4 ANE
 

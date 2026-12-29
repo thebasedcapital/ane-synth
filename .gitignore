@@ -1,3 +1,6 @@
+# Local-only files
+HANDOVER.md
+
 # Rust build artifacts
 /target/
 **/*.rs.bk

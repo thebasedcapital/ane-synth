@@ -1,0 +1,39 @@
+name: ane-synth Split CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  # Tier 1: GitHub-hosted Apple Silicon (VM — no hardware ANE, verifies Rust/DSP/Audio-QA/Python)
+  macos-dsp-qa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run full workspace tests & Audio QA suite
+        run: cargo test --workspace
+      - name: Release build check (all binaries)
+        run: cargo build --release --workspace
+      - name: Verify MILBlob v2 zero-Xcode exporter & schema
+        run: |
+          python3 -m pip install --quiet numpy
+          python3 -c "import json; json.load(open('schema/anesynth_bundle.schema.json'))"
+          python3 train/export_milblob.py --self-test
+          python3 train/train_mlx.py --dry-check
+      - name: Verify RTSan script syntax
+        run: bash -n scripts/run_rtsan.sh
+
+  # Tier 2: Bare-metal Apple Silicon self-hosted runner (live ANE hardware & private selector canary)
+  bare-metal-ane-canary:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, macOS, ARM64, ane]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Live M4 ANE Silicon X-Ray benchmark
+        run: cargo run --release --bin ane-dna -- xray --iters 300
+      - name: Live M4 ANE v3-B DW-TCN + 0ms Orion LoRA canary
+        run: cargo run --release --bin ane-dna -- v3-bench --iters 200 --lora-rank 8
