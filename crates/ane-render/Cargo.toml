@@ -1,0 +1,13 @@
+[package]
+name = "ane-render"
+version.workspace = true
+edition.workspace = true
+description = "Deterministic offline MIDI/JSON/Timbre-DNA renderer and audio QA telemetry reporter for ane-synth"
+
+[[bin]]
+name = "ane-render"
+path = "src/main.rs"
+
+[dependencies]
+synth-model = { path = "../synth-model" }
+synth-engine = { path = "../synth-engine" }

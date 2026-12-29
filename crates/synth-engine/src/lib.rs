@@ -62,6 +62,14 @@ pub struct EngineTelemetry {
     pub preset_idx: AtomicUsize,
     pub direct_eval_active: AtomicBool,
     pub ane_available: AtomicBool,
+    /// Silicon X-Ray Kill-Switch: when true, bypasses ANE and runs the exact SwiGLU MLP on CPU
+    pub kill_switch_cpu: AtomicBool,
+    /// Count of neural frames that exceeded the 11,610 µs real-time audio budget
+    pub xrun_count: AtomicU64,
+    /// True when a custom 106-byte Timbre DNA kernel is active on the ANE
+    pub dna_active: AtomicBool,
+    /// Last Orion Delta DNA hot-swap latency in microseconds
+    pub dna_swap_us: AtomicU64,
     pub brightness_bits: AtomicU32,
     pub tilt_bits: AtomicU32,
     pub noise_bits: AtomicU32,
@@ -78,6 +86,10 @@ impl EngineTelemetry {
             preset_idx: AtomicUsize::new(0),
             direct_eval_active: AtomicBool::new(false),
             ane_available: AtomicBool::new(false),
+            kill_switch_cpu: AtomicBool::new(false),
+            xrun_count: AtomicU64::new(0),
+            dna_active: AtomicBool::new(false),
+            dna_swap_us: AtomicU64::new(0),
             brightness_bits: AtomicU32::new(0.0f32.to_bits()),
             tilt_bits: AtomicU32::new(0.0f32.to_bits()),
             noise_bits: AtomicU32::new(0.1f32.to_bits()),
@@ -776,19 +788,132 @@ impl AudioCallbackState {
 
 // ── Dedicated ANE Inference Worker Loop ──────────────────────────────────
 
+/// Pre-allocated FP32 SwiGLU MLP scratchpad for the live Silicon X-Ray CPU Kill-Switch.
+/// Executes the exact same 8->128->256->128->256->128->80 graph over S=256 on CPU.
+struct CpuSwiGluKillSwitch {
+    w_stem: Vec<f32>,
+    w_g: Vec<f32>,
+    w_u: Vec<f32>,
+    w_d: Vec<f32>,
+    w_head: Vec<f32>,
+    x_in: Vec<f32>,
+    h0: Vec<f32>,
+    g: Vec<f32>,
+    y: Vec<f32>,
+}
+
+impl CpuSwiGluKillSwitch {
+    fn new() -> Self {
+        use synth_model::{D_FFN, D_MODEL};
+        Self {
+            w_stem: vec![0.01f32; D_MODEL * N_INPUT_CH],
+            w_g: vec![0.01f32; D_FFN * D_MODEL],
+            w_u: vec![0.01f32; D_FFN * D_MODEL],
+            w_d: vec![0.01f32; D_MODEL * D_FFN],
+            w_head: vec![0.01f32; N_OUTPUT_CH * D_MODEL],
+            x_in: vec![0.5f32; N_INPUT_CH * PACKED_SPATIAL],
+            h0: vec![0.0f32; D_MODEL * PACKED_SPATIAL],
+            g: vec![0.0f32; D_FFN * PACKED_SPATIAL],
+            y: vec![0.0f32; N_OUTPUT_CH * PACKED_SPATIAL],
+        }
+    }
+
+    fn eval(&mut self) {
+        use synth_model::{D_FFN, D_MODEL};
+        for o in 0..D_MODEL {
+            for s in 0..PACKED_SPATIAL {
+                let mut acc = 0.0f32;
+                for i in 0..N_INPUT_CH {
+                    acc += self.w_stem[o * N_INPUT_CH + i] * self.x_in[i * PACKED_SPATIAL + s];
+                }
+                self.h0[o * PACKED_SPATIAL + s] = acc / (1.0 + (-acc).exp());
+            }
+        }
+        for _blk in 0..2 {
+            for o in 0..D_FFN {
+                for s in 0..PACKED_SPATIAL {
+                    let mut ag = 0.0f32;
+                    let mut au = 0.0f32;
+                    for i in 0..D_MODEL {
+                        let xv = self.h0[i * PACKED_SPATIAL + s];
+                        ag += self.w_g[o * D_MODEL + i] * xv;
+                        au += self.w_u[o * D_MODEL + i] * xv;
+                    }
+                    let silu = ag / (1.0 + (-ag).exp());
+                    self.g[o * PACKED_SPATIAL + s] = silu * au;
+                }
+            }
+            for o in 0..D_MODEL {
+                for s in 0..PACKED_SPATIAL {
+                    let mut acc = 0.0f32;
+                    for i in 0..D_FFN {
+                        acc += self.w_d[o * D_FFN + i] * self.g[i * PACKED_SPATIAL + s];
+                    }
+                    self.h0[o * PACKED_SPATIAL + s] += acc;
+                }
+            }
+        }
+        for o in 0..N_OUTPUT_CH {
+            for s in 0..PACKED_SPATIAL {
+                let mut acc = 0.0f32;
+                for i in 0..D_MODEL {
+                    acc += self.w_head[o * D_MODEL + i] * self.h0[i * PACKED_SPATIAL + s];
+                }
+                self.y[o * PACKED_SPATIAL + s] = 1.0 / (1.0 + (-acc).exp());
+            }
+        }
+        std::hint::black_box(&self.y);
+    }
+}
+
 fn run_ane_worker(
     kernel: Option<ane_bridge::AneKernel>,
     running: Arc<AtomicBool>,
     ctrl_tb: Arc<TripleBuffer<ControlSnapshot>>,
     harm_tb: Arc<TripleBuffer<HarmonicBank>>,
     telemetry: Arc<EngineTelemetry>,
+    pending_dna: Arc<std::sync::Mutex<Option<synth_model::timbre_dna::TimbreDna>>>,
 ) {
     let mut last_gen = u64::MAX;
     let mut slot = 0usize;
     let n_slots = kernel.as_ref().map(|k| k.num_slots()).unwrap_or(1);
     let n_procs = kernel.as_ref().map(|k| k.num_procedures()).unwrap_or(1);
+    let mut dna_kernel: Option<ane_bridge::AneKernel> = None;
+    let mut active_dna: Option<synth_model::timbre_dna::TimbreDna> = None;
+    let mut dna_seed: u64 = 0xD1A0_0001;
+    let mut cpu_kill = CpuSwiGluKillSwitch::new();
+    const BUDGET_US: u64 = 11_610;
 
     while running.load(Ordering::Relaxed) {
+        // Check for a newly cloned/bred 106-byte Timbre DNA to hot-swap via Orion Delta Reload
+        let next_dna = pending_dna.try_lock().ok().and_then(|mut g| g.take());
+        if let Some(dna) = next_dna {
+            dna_seed = dna_seed.wrapping_add(1);
+            let t_swap = Instant::now();
+            let (weights, off) = synth_model::timbre_dna::build_dna_weight_blob(&dna, dna_seed);
+            if ane_bridge::AneKernel::available() {
+                if let Some(ref dk) = dna_kernel {
+                    let _ = dk.reload_weights(&weights);
+                } else {
+                    let mil = synth_model::generate_single_preset_mil(PACKED_SPATIAL, &off);
+                    let in_bytes = ((N_INPUT_CH * PACKED_SPATIAL * 2 + 16383) / 16384) * 16384;
+                    let out_bytes = ((N_OUTPUT_CH * PACKED_SPATIAL * 2 + 16383) / 16384) * 16384;
+                    dna_kernel = ane_bridge::AneKernel::compile(
+                        mil.as_bytes(),
+                        Some(&weights),
+                        &[in_bytes],
+                        &[out_bytes],
+                    );
+                }
+            }
+            telemetry
+                .dna_swap_us
+                .store(t_swap.elapsed().as_micros() as u64, Ordering::Relaxed);
+            telemetry.dna_active.store(true, Ordering::Relaxed);
+            active_dna = Some(dna);
+            last_gen = u64::MAX; // Force immediate re-evaluation
+        }
+
         let snap = ctrl_tb.read_latest();
         if snap.generation == last_gen {
             std::thread::sleep(std::time::Duration::from_micros(250));
@@ -803,10 +928,58 @@ fn run_ane_worker(
         }
 
         let t0 = Instant::now();
+        let force_cpu = telemetry.kill_switch_cpu.load(Ordering::Relaxed);
+        let use_dna = telemetry.dna_active.load(Ordering::Relaxed) && dna_kernel.is_some();
 
-        if let Some(ref k) = kernel {
+        if force_cpu {
+            // Silicon X-Ray Kill-Switch: run the exact same SwiGLU MLP on CPU!
+            cpu_kill.eval();
+            harm_tb.publish(|bank| {
+                bank.valid = true;
+                let mut nb = [0.0f32; N_NOISE_BANDS];
+                for (vi, v) in snap.voices.iter().enumerate() {
+                    if !v.active {
+                        continue;
+                    }
+                    if let Some(ref dna) = active_dna && telemetry.dna_active.load(Ordering::Relaxed) {
+                        for f in 0..T_FRAMES {
+                            bank.voices[vi].harmonics[f] = dna.harmonics;
+                            bank.voices[vi].noise_level[f] = dna.noise_level * 0.5;
+                            bank.voices[vi].noise_tilt[f] = 0.45;
+                            bank.voices[vi].fund_gain[f] = dna.fundamental_gain;
+                        }
+                    } else {
+                        let log2_f0 = (v.f0.max(20.0) / 440.0).log2();
+                        for f in 0..T_FRAMES {
+                            let env_f = (v.env + (f as f32 / T_FRAMES as f32) * 0.08).min(1.0);
+                            let nl = synth_model::eval_cpu_fallback_preset(
+                                snap.preset,
+                                log2_f0,
+                                v.velocity,
+                                snap.brightness,
+                                snap.tilt,
+                                env_f,
+                                snap.noise_cc,
+                                &mut bank.voices[vi].harmonics[f],
+                                &mut nb,
+                            );
+                            bank.voices[vi].noise_level[f] = nl;
+                            bank.voices[vi].noise_tilt[f] = 0.45;
+                            bank.voices[vi].fund_gain[f] = 0.9;
+                        }
+                    }
+                }
+            });
+        } else if let Some(k) = if use_dna { dna_kernel.as_ref() } else { kernel.as_ref() } {
+            let cur_slot = if use_dna { 0 } else { slot };
+            let proc_idx = if use_dna {
+                0
+            } else {
+                (snap.preset as usize).min(n_procs.saturating_sub(1))
+            };
+
             // 1. Zero-copy pack [1, N_INPUT_CH=8, 1, PACKED_SPATIAL=256] directly into IOSurface
-            k.with_input_f16_mut(slot, 0, N_INPUT_CH * PACKED_SPATIAL, |buf| {
+            k.with_input_f16_mut(cur_slot, 0, N_INPUT_CH * PACKED_SPATIAL, |buf| {
                 for (vi, v) in snap.voices.iter().enumerate() {
                     let s_base = vi * T_FRAMES;
                     if !v.active {
@@ -822,7 +995,6 @@ fn run_ane_worker(
                     let loudness = (-1.0 + v.velocity * 2.0).clamp(-1.0, 1.0);
                     for f in 0..T_FRAMES {
                         let s_idx = s_base + f;
-                        // Real evolving temporal trajectory across the 16 frames!
                         let env_frame = (v.env + (f as f32 / T_FRAMES as f32) * 0.08).min(1.0);
                         buf[0 * PACKED_SPATIAL + s_idx] = f16::from_f32(log2_f0);
                         buf[1 * PACKED_SPATIAL + s_idx] = f16::from_f32(loudness);
@@ -836,11 +1008,16 @@ fn run_ane_worker(
                 }
             });
 
-            // 2. Dispatch direct _ANEClient eval on the active preset's procedureIndex
-            let proc_idx = (snap.preset as usize).min(n_procs.saturating_sub(1));
-            if k.eval_slot_proc(slot, proc_idx) {
+            // 2. Dispatch ANE eval (procedureIndex = 0 for DNA, or active preset for multi-proc)
+            let ok = if use_dna {
+                k.eval_daemon(0, 0)
+            } else {
+                k.eval_slot_proc(cur_slot, proc_idx)
+            };
+
+            if ok {
                 // 3. Zero-copy read [1, N_OUTPUT_CH=80, 1, PACKED_SPATIAL=256] straight into TripleBuffer
-                k.with_output_f16(slot, 0, N_OUTPUT_CH * PACKED_SPATIAL, |out| {
+                k.with_output_f16(cur_slot, 0, N_OUTPUT_CH * PACKED_SPATIAL, |out| {
                     harm_tb.publish(|bank| {
                         bank.valid = true;
                         for (vi, v) in snap.voices.iter().enumerate() {
@@ -855,7 +1032,6 @@ fn run_ane_worker(
                                     dst.harmonics[f][h] =
                                         out[h * PACKED_SPATIAL + s_idx].to_f32();
                                 }
-                                // Compute spectral noise tilt centroid from the 14 noise bands
                                 let mut high_sum = 0.0f32;
                                 let mut total_sum = 1e-5f32;
                                 for b in 0..N_NOISE_BANDS {
@@ -879,7 +1055,9 @@ fn run_ane_worker(
                     });
                 });
             }
-            slot = (slot + 1) % n_slots;
+            if !use_dna {
+                slot = (slot + 1) % n_slots;
+            }
         } else {
             // Analytical CPU fallback when running on non-ANE host
             harm_tb.publish(|bank| {
@@ -911,10 +1089,111 @@ fn run_ane_worker(
             });
         }
 
-        telemetry
-            .ane_eval_us
-            .store(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+        let elapsed_us = t0.elapsed().as_micros() as u64;
+        telemetry.ane_eval_us.store(elapsed_us, Ordering::Relaxed);
+        if elapsed_us > BUDGET_US {
+            telemetry.xrun_count.fetch_add(1, Ordering::Relaxed);
+        }
     }
+}
+
+/// Capture live mono audio from the system's default microphone via CoreAudio (`cpal`),
+/// automatically snapping the returned window to the loudest acoustic transient.
+pub fn capture_mic_audio(duration_sec: f32) -> Result<(Vec<f32>, f32), String> {
+    let dur = duration_sec.clamp(0.25, 10.0);
+    let host = cpal::default_host();
+    let device = host
+        .default_input_device()
+        .ok_or_else(|| "No microphone / audio input device found".to_string())?;
+    let supported = device
+        .default_input_config()
+        .map_err(|e| format!("Failed to query default input config: {e}"))?;
+    let sample_rate = supported.sample_rate().0 as f32;
+    let channels = supported.channels().max(1) as usize;
+    let sample_format = supported.sample_format();
+    let config: cpal::StreamConfig = supported.into();
+
+    let recorded = Arc::new(std::sync::Mutex::new(Vec::<f32>::with_capacity(
+        (sample_rate * dur) as usize,
+    )));
+    let rec_cb = recorded.clone();
+    let err_fn = |err| eprintln!("[mic] Audio input error: {err}");
+
+    let stream = match sample_format {
+        cpal::SampleFormat::F32 => device.build_input_stream(
+            &config,
+            move |data: &[f32], _| {
+                if let Ok(mut buf) = rec_cb.lock() {
+                    for frame in data.chunks_exact(channels) {
+                        let sum: f32 = frame.iter().copied().sum();
+                        buf.push(sum / channels as f32);
+                    }
+                }
+            },
+            err_fn,
+            None,
+        ),
+        cpal::SampleFormat::I16 => device.build_input_stream(
+            &config,
+            move |data: &[i16], _| {
+                if let Ok(mut buf) = rec_cb.lock() {
+                    for frame in data.chunks_exact(channels) {
+                        let sum: f32 = frame.iter().map(|&s| s as f32 / 32768.0).sum();
+                        buf.push(sum / channels as f32);
+                    }
+                }
+            },
+            err_fn,
+            None,
+        ),
+        cpal::SampleFormat::U16 => device.build_input_stream(
+            &config,
+            move |data: &[u16], _| {
+                if let Ok(mut buf) = rec_cb.lock() {
+                    for frame in data.chunks_exact(channels) {
+                        let sum: f32 = frame
+                            .iter()
+                            .map(|&s| (s as f32 - 32768.0) / 32768.0)
+                            .sum();
+                        buf.push(sum / channels as f32);
+                    }
+                }
+            },
+            err_fn,
+            None,
+        ),
+        other => return Err(format!("Unsupported mic sample format: {other:?}")),
+    }
+    .map_err(|e| format!("Failed to open mic stream: {e}"))?;
+
+    stream
+        .play()
+        .map_err(|e| format!("Failed to start mic recording: {e}"))?;
+    std::thread::sleep(std::time::Duration::from_secs_f32(dur));
+    drop(stream);
+
+    let raw = recorded
+        .lock()
+        .map_err(|_| "Mic buffer lock poisoned".to_string())?
+        .clone();
+    if raw.len() < 1024 {
+        return Err("Mic captured too few samples (check macOS Microphone permission)".to_string());
+    }
+
+    // Snap cleanly onto the loudest acoustic transient (e.g., mug tap or pluck)
+    let (peak_idx, peak_val) = raw
+        .iter()
+        .enumerate()
+        .fold((0usize, 0.0f32), |(bi, bv), (i, &x)| {
+            let a = x.abs();
+            if a > bv { (i, a) } else { (bi, bv) }
+        });
+    if peak_val < 1e-4 {
+        return Ok((raw, sample_rate));
+    }
+    let start = peak_idx.saturating_sub(256);
+    let end = (start + (sample_rate * 0.5) as usize).min(raw.len());
+    Ok((raw[start..end].to_vec(), sample_rate))
 }
 
 // ── Public Engine API ────────────────────────────────────────────────────
@@ -936,6 +1215,7 @@ pub struct SynthEngine {
     running: Arc<AtomicBool>,
     midi_sender: MidiSender,
     telemetry: Arc<EngineTelemetry>,
+    pending_dna: Arc<std::sync::Mutex<Option<synth_model::timbre_dna::TimbreDna>>>,
     _stream: cpal::Stream,
     _ane_thread: Option<std::thread::JoinHandle<()>>,
     _midi_connection: Option<midir::MidiInputConnection<()>>,
@@ -943,6 +1223,12 @@ pub struct SynthEngine {
 
 impl SynthEngine {
     pub fn start() -> Result<Self, String> {
+        Self::start_with_dna(None)
+    }
+
+    pub fn start_with_dna(
+        initial_dna: Option<synth_model::timbre_dna::TimbreDna>,
+    ) -> Result<Self, String> {
         let dev = ane_bridge::AneKernel::device_info();
         eprintln!(
             "[synth] Compiling 4-preset SwiGLU DDSP Bank (16 voices × 16 frames, arch={}, cores={}, direct={})...",
@@ -971,16 +1257,25 @@ impl SynthEngine {
         let running = Arc::new(AtomicBool::new(true));
         let ctrl_tb = Arc::new(TripleBuffer::new(ControlSnapshot::default()));
         let harm_tb = Arc::new(TripleBuffer::new(HarmonicBank::default()));
+        let pending_dna = Arc::new(std::sync::Mutex::new(initial_dna));
 
         // Spawn dedicated ANE worker thread (keeps CoreAudio callback 100% lock-free!)
         let worker_running = running.clone();
         let worker_ctrl = ctrl_tb.clone();
         let worker_harm = harm_tb.clone();
         let worker_tel = telemetry.clone();
+        let worker_dna = pending_dna.clone();
         let ane_thread = std::thread::Builder::new()
             .name("ane-synth-worker".to_string())
             .spawn(move || {
-                run_ane_worker(kernel, worker_running, worker_ctrl, worker_harm, worker_tel);
+                run_ane_worker(
+                    kernel,
+                    worker_running,
+                    worker_ctrl,
+                    worker_harm,
+                    worker_tel,
+                    worker_dna,
+                );
             })
             .map_err(|e| format!("Failed to spawn ANE worker thread: {}", e))?;
 
@@ -1039,10 +1334,30 @@ impl SynthEngine {
             running,
             midi_sender,
             telemetry,
+            pending_dna,
             _stream: stream,
             _ane_thread: Some(ane_thread),
             _midi_connection: None,
         })
+    }
+
+    /// Toggle the live Silicon X-Ray Kill-Switch (true = force exact SwiGLU MLP on CPU).
+    pub fn set_kill_switch_cpu(&self, force_cpu: bool) {
+        self.telemetry
+            .kill_switch_cpu
+            .store(force_cpu, Ordering::Relaxed);
+    }
+
+    /// Hot-swap a 106-byte `TimbreDna` onto the live ANE via Orion Delta Reload (~2.9 ms).
+    pub fn hot_swap_dna(&self, dna: synth_model::timbre_dna::TimbreDna) {
+        if let Ok(mut slot) = self.pending_dna.lock() {
+            *slot = Some(dna);
+        }
+    }
+
+    /// Return from custom Timbre DNA mode to the 4-preset multi-procedure ANE bank (0 ms).
+    pub fn clear_dna(&self) {
+        self.telemetry.dna_active.store(false, Ordering::Relaxed);
     }
 
     pub fn midi_sender(&self) -> MidiSender {

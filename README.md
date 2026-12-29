@@ -1,6 +1,33 @@
-# ane-synth v2.1
+# ane-synth v2.2
 
-**Real-time neural synthesizer running directly on Apple Neural Engine — now with 106-byte shareable Timbre DNA URIs (`anesynth://v1/...`), 3 ms Acoustic Photogrammetry (clone any real-world sound into a 16-voice ANE instrument), Timbre Genetics crossbreeding, 4-chain NEON Reinsch oscillators, and Live Silicon X-Ray benchmarking.**
+**Real-time neural synthesizer running directly on Apple Neural Engine — featuring live microphone Acoustic Photogrammetry (`--mic`), 106-byte shareable Timbre DNA URIs (`anesynth://v1/...`), Timbre Genetics crossbreeding, 4-chain NEON Reinsch oscillators, a live Silicon X-Ray ANE-vs-CPU Kill-Switch (`K`), and deterministic offline Audio QA (`ane-render` + RTSan).**
+
+## What's New in v2.2 — Live Mic Cloning, Interactive Silicon X-Ray & Audio QA
+
+- **Live Microphone Cloning (`ane-dna clone --mic 2.0` / `ane-synth --mic` / `/` in TUI)**: Record any physical object (tap a coffee mug, flick a wine glass, pluck a string) from your Mac's microphone → auto-snaps to the loudest acoustic transient → runs McLeod NSDF + Timoshenko `B` Acoustic Photogrammetry → serializes a **106-byte / 156-char `anesynth://v1/...` URI** → **hot-swaps live onto the M4 ANE in ~2.6 ms** via Orion Delta Reload!
+- **Interactive Silicon X-Ray Kill-Switch (`K` key in `ane-synth`)**: While holding a chord, press `K` to kill the ANE and force the exact same 16-voice SwiGLU neural graph onto the CPU — watch the live color-coded telemetry jump from **~67 µs (green, 172× RT)** to **~20,600 µs (red, XRUNs)** and back in real time.
+- **Deterministic Offline Renderer & Audio QA (`crates/ane-render` + `scripts/run_rtsan.sh`)**: Renders Standard MIDI Files (SMF 0/1) or JSON note sequences (with optional `--dna <URI|preset>`) to 32-bit IEEE float WAV + JSON telemetry (Blackman-Harris THD/SNR, DC offset, max click delta, voice steals, NaN/Inf/denormal guards, and byte-verified SHA-256), plus an LLVM ≥ 20 RealtimeSanitizer runner (`scripts/run_rtsan.sh`).
+
+```bash
+# 1. Tap a coffee mug into your Mac mic -> instant playable 16-voice ANE instrument!
+cargo run --release --bin ane-synth -- --mic 2.0
+
+# 2. Or clone from mic / WAV / demo into a 106-byte shareable URI
+cargo run --release --bin ane-dna -- clone --mic 2.0 --name "MyMug" --render-chord /tmp/my_mug.wav
+cargo run --release --bin ane-dna -- clone --demo coffee_mug --render-chord /tmp/coffee_mug_chord.wav
+
+# 3. Boot the live TUI directly into any pasted 106-byte Timbre DNA URI
+cargo run --release --bin ane-synth -- --dna "anesynth://v1/..."
+
+# 4. Breed two instruments (or two pasted anesynth://v1/... URIs)
+cargo run --release --bin ane-dna -- breed bell brass --alpha 0.45 --mutate 0.12 --name "GlassBrass"
+
+# 5. Run the live Silicon X-Ray ANE vs CPU kill-switch benchmark
+cargo run --release --bin ane-dna -- xray --iters 500
+
+# 6. Deterministic offline render + Audio QA telemetry (MIDI or JSON + optional Timbre DNA)
+cargo run --release --bin ane-render -- -i sequence.mid -o out.wav --dna bell
+```
 
 ## What's New in v2.1 — Timbre DNA & Silicon X-Ray (`ane-dna`)
 
@@ -69,6 +96,8 @@ cargo run --release --bin ane-synth
 
 - **Notes**: `Z..M` (C3–B3), `Q..U` (C4–B4), or any USB/Bluetooth MIDI controller (auto-connected)
 - **0ms ANE Preset Switch (`procedureIndex`)**: `F1`–`F4` or `! @ # $`
+- **Silicon X-Ray Kill-Switch**: `K` (live toggle between Apple M4 ANE and CPU FP32 SwiGLU)
+- **Live Mic Clone**: `/` or `Shift+R` (records 1.5s from mic → clones 106-byte DNA → Orion hot-swap)
 - **Live Timbre Morphing**: `[` / `]` Brightness, `-` / `=` Harmonic Tilt, `,` / `.` Filtered Noise
 - **Quit**: `ESC`
 

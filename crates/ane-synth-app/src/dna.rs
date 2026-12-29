@@ -30,11 +30,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Clone any WAV file (or built-in physical-object demo) into a 106-byte ANE Timbre DNA URI
+    /// Clone any WAV file, live microphone recording, or built-in physical-object demo into a 106-byte ANE Timbre DNA URI
     Clone {
         /// Path to mono/stereo 16-bit PCM or 32-bit float WAV file
         #[arg(long)]
         wav: Option<PathBuf>,
+        /// Record live from your Mac microphone for N seconds (e.g. --mic 2.0) and clone the loudest transient
+        #[arg(long, num_args = 0..=1, default_missing_value = "2.0")]
+        mic: Option<f32>,
         /// Built-in physical-object demo sound: coffee_mug | glass_harp | cello
         #[arg(long, default_value = "coffee_mug")]
         demo: String,
@@ -317,12 +320,13 @@ fn deploy_and_render_dna(dna: &TimbreDna, render_path: Option<&PathBuf>) {
             Err(e) => eprintln!("  Failed to write WAV: {e}"),
         }
     }
+    println!("  Play live on M4 ANE: ane-synth --dna {}", dna.to_uri());
 }
 
 fn run_silicon_xray(iters: usize) {
     let info = AneKernel::device_info();
     println!("╔══════════════════════════════════════════════════════════════════════════╗");
-    println!("║              ANE-SYNTH v2.1 — LIVE SILICON X-RAY KILL-SWITCH             ║");
+    println!("║              ANE-SYNTH v2.2 — LIVE SILICON X-RAY KILL-SWITCH             ║");
     println!("╠══════════════════════════════════════════════════════════════════════════╣");
     println!(
         "║ Hardware: {:<12} | ANE Cores: {:<2} | DSP Backend: {:<19} ║",
@@ -468,8 +472,20 @@ fn run_silicon_xray(iters: usize) {
 fn main() {
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Clone { wav, demo, name, render_chord } => {
-            let (samples, sr, default_name) = if let Some(path) = wav {
+        Cmd::Clone { wav, mic, demo, name, render_chord } => {
+            let (samples, sr, default_name) = if let Some(secs) = mic {
+                println!(
+                    "Listening on default microphone for {:.1}s... tap a coffee mug, glass, or pluck a string!",
+                    secs
+                );
+                match synth_engine::capture_mic_audio(secs) {
+                    Ok((s, r)) => (s, r, "MicClone".to_string()),
+                    Err(e) => {
+                        eprintln!("Microphone capture failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else if let Some(path) = wav {
                 match read_wav_mono(&path) {
                     Ok((s, r)) => {
                         let stem = path.file_stem().and_then(|x| x.to_str()).unwrap_or("Cloned").to_string();
