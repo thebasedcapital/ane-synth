@@ -98,7 +98,7 @@ fn spark_bar(val: f32) -> &'static str {
 
 fn main() -> io::Result<()> {
     let cli = Cli::parse();
-    println!("ane-synth v2.2 — Neural Synthesizer on Apple Neural Engine (Silicon X-Ray + Timbre DNA)");
+    println!("ane-synth v2.3 — Neural Synthesizer on Apple Neural Engine (Silicon X-Ray + Timbre DNA)");
 
     let initial_dna: Option<TimbreDna> = if let Some(secs) = cli.mic {
         println!(
@@ -257,7 +257,7 @@ fn main() -> io::Result<()> {
             };
 
             let title = Paragraph::new(format!(
-                " ANE-SYNTH v2.2  |  {}  |  Instrument: [{}]  |  Voices: {}/{}",
+                " ANE-SYNTH v2.3  |  {}  |  Instrument: [{}]  |  Voices: {}/{}",
                 mode_badge, inst_label, active_v, MAX_VOICES
             ))
             .style(badge_style)

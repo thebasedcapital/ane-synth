@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+pub mod ddsp_post;
 pub mod reinsch;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
@@ -70,6 +71,10 @@ pub struct EngineTelemetry {
     pub dna_active: AtomicBool,
     /// Last Orion Delta DNA hot-swap latency in microseconds
     pub dna_swap_us: AtomicU64,
+    /// Active Timoshenko stiff-body inharmonicity B (f32 bits) for live Reinsch NEON warp
+    pub inharmonicity_b_bits: AtomicU32,
+    /// Sub-second ANE idle keep-alive pulses fired to prevent ~260ms ALL_OFF cold re-wake
+    pub ane_keepalive_pulses: AtomicU64,
     pub brightness_bits: AtomicU32,
     pub tilt_bits: AtomicU32,
     pub noise_bits: AtomicU32,
@@ -90,6 +95,8 @@ impl EngineTelemetry {
             xrun_count: AtomicU64::new(0),
             dna_active: AtomicBool::new(false),
             dna_swap_us: AtomicU64::new(0),
+            inharmonicity_b_bits: AtomicU32::new(0.0f32.to_bits()),
+            ane_keepalive_pulses: AtomicU64::new(0),
             brightness_bits: AtomicU32::new(0.0f32.to_bits()),
             tilt_bits: AtomicU32::new(0.0f32.to_bits()),
             noise_bits: AtomicU32::new(0.1f32.to_bits()),
@@ -407,7 +414,6 @@ pub fn render_voice_chebyshev(
 
 // ── Voice & Audio Callback State (100% Lock-Free) ────────────────────────
 
-#[derive(Clone)]
 struct Voice {
     active: bool,
     note: u8,
@@ -421,6 +427,10 @@ struct Voice {
     pan_r: f32,
     /// 1-pole tilt filter state for smooth DDSP filtered noise
     noise_lp: f32,
+    /// Pre-allocated 4-chain ARM64 NEON Reinsch oscillator for Timoshenko stiff-body DNA
+    reinsch: reinsch::ReinschBank,
+    /// Pre-allocated 24ms velocity-conditioned Type-III IDCT note-on transient burst
+    transient: ddsp_post::IdctTransientSynth,
 }
 
 impl Default for Voice {
@@ -437,6 +447,12 @@ impl Default for Voice {
             pan_l: 0.707,
             pan_r: 0.707,
             noise_lp: 0.0,
+            reinsch: reinsch::ReinschBank::new(SAMPLE_RATE, N_HARMONICS),
+            transient: ddsp_post::IdctTransientSynth::new(
+                SAMPLE_RATE,
+                ddsp_post::TransientConfig::default(),
+                0x5EED_1234,
+            ),
         }
     }
 }
@@ -529,6 +545,7 @@ impl AudioCallbackState {
                 v.env = 0.0;
                 v.releasing = false;
                 v.sustained = false;
+                v.transient.trigger(v.velocity, None);
                 // Populate immediate analytical harmonics so note attack has zero latency
                 let mut h = [0.0f32; N_HARMONICS];
                 let mut nb = [0.0f32; N_NOISE_BANDS];
@@ -689,15 +706,29 @@ impl AudioCallbackState {
                 loudest_voice = Some((vi, self.voices[vi].env));
             }
 
-            // 2. Chebyshev FMA Additive Synthesis (1 sincos + FMA recurrence)
+            // 2. Additive Synthesis: 4-Chain NEON Reinsch (Timoshenko B stiff-body DNA)
+            //    or Chebyshev FMA recurrence for standard harmonic presets
             let eff_f0 = self.voices[vi].f0 * self.pitch_bend_ratio * vibrato;
-            let next_phase = render_voice_chebyshev(
-                &mut self.scratch,
-                eff_f0,
-                self.voices[vi].phase,
-                &bank.voices[vi].harmonics,
-            );
-            self.voices[vi].phase = next_phase;
+            let b_coeff = f32::from_bits(telemetry.inharmonicity_b_bits.load(Ordering::Relaxed));
+            if b_coeff > 1e-6 {
+                self.voices[vi].reinsch.set_inharmonic_series(
+                    eff_f0,
+                    b_coeff,
+                    &bank.voices[vi].harmonics[T_FRAMES / 2],
+                );
+                self.scratch.voice_buf.fill(0.0);
+                self.voices[vi].reinsch.render(&mut self.scratch.voice_buf);
+            } else {
+                let next_phase = render_voice_chebyshev(
+                    &mut self.scratch,
+                    eff_f0,
+                    self.voices[vi].phase,
+                    &bank.voices[vi].harmonics,
+                );
+                self.voices[vi].phase = next_phase;
+            }
+            // Mix velocity-conditioned 24ms Type-III IDCT note-on transient burst
+            self.voices[vi].transient.mix_into(&mut self.scratch.voice_buf);
 
             // 3. Add filtered DDSP noise (1-pole tilt filter shaped by ANE noise bands)
             let nl = bank.voices[vi].noise_level[T_FRAMES / 2] * 0.35;
@@ -882,7 +913,9 @@ fn run_ane_worker(
     let mut active_dna: Option<synth_model::timbre_dna::TimbreDna> = None;
     let mut dna_seed: u64 = 0xD1A0_0001;
     let mut cpu_kill = CpuSwiGluKillSwitch::new();
+    let mut last_ane_activity = Instant::now();
     const BUDGET_US: u64 = 11_610;
+    const KEEPALIVE_INTERVAL_MS: u128 = 400;
 
     while running.load(Ordering::Relaxed) {
         // Check for a newly cloned/bred 106-byte Timbre DNA to hot-swap via Orion Delta Reload
@@ -909,6 +942,9 @@ fn run_ane_worker(
             telemetry
                 .dna_swap_us
                 .store(t_swap.elapsed().as_micros() as u64, Ordering::Relaxed);
+            telemetry
+                .inharmonicity_b_bits
+                .store(dna.inharmonicity_b.to_bits(), Ordering::Relaxed);
             telemetry.dna_active.store(true, Ordering::Relaxed);
             active_dna = Some(dna);
             last_gen = u64::MAX; // Force immediate re-evaluation
@@ -921,11 +957,21 @@ fn run_ane_worker(
         }
         last_gen = snap.generation;
 
-        // Skip ANE dispatch when all voices are silent (0W ANE hard power-gating!)
+        // Sub-second ANE idle keep-alive pulse: prevents ~260ms ANE_POWER_STATE_ALL_OFF cold re-wake
         if !snap.voices.iter().any(|v| v.active) {
+            if !telemetry.kill_switch_cpu.load(Ordering::Relaxed)
+                && last_ane_activity.elapsed().as_millis() >= KEEPALIVE_INTERVAL_MS
+            {
+                if let Some(ref k) = kernel {
+                    let _ = k.eval_slot_proc(0, 0);
+                    telemetry.ane_keepalive_pulses.fetch_add(1, Ordering::Relaxed);
+                    last_ane_activity = Instant::now();
+                }
+            }
             std::thread::sleep(std::time::Duration::from_millis(1));
             continue;
         }
+        last_ane_activity = Instant::now();
 
         let t0 = Instant::now();
         let force_cpu = telemetry.kill_switch_cpu.load(Ordering::Relaxed);
@@ -1358,6 +1404,9 @@ impl SynthEngine {
     /// Return from custom Timbre DNA mode to the 4-preset multi-procedure ANE bank (0 ms).
     pub fn clear_dna(&self) {
         self.telemetry.dna_active.store(false, Ordering::Relaxed);
+        self.telemetry
+            .inharmonicity_b_bits
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
     }
 
     pub fn midi_sender(&self) -> MidiSender {

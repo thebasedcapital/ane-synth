@@ -1,6 +1,15 @@
-# ane-synth v2.2
+# ane-synth v2.3
 
-**Real-time neural synthesizer running directly on Apple Neural Engine — featuring live microphone Acoustic Photogrammetry (`--mic`), 106-byte shareable Timbre DNA URIs (`anesynth://v1/...`), Timbre Genetics crossbreeding, 4-chain NEON Reinsch oscillators, a live Silicon X-Ray ANE-vs-CPU Kill-Switch (`K`), and deterministic offline Audio QA (`ane-render` + RTSan).**
+**Real-time neural synthesizer running directly on Apple Neural Engine — featuring live microphone Acoustic Photogrammetry (`--mic`), 106-byte shareable Timbre DNA URIs (`anesynth://v1/...`), Timbre Genetics crossbreeding, 4-chain NEON Reinsch oscillators, 65-band Apple `vDSP` FFT-OLA noise + Type-III IDCT note-on transients, sub-second ANE keep-alive, a live Silicon X-Ray ANE-vs-CPU Kill-Switch (`K`), and deterministic offline Audio QA (`ane-render` + RTSan).**
+
+## What's New in v2.3 — Studio DDSP Post-Processing, Live Stiff-Body Reinsch & ANE Keep-Alive
+
+- **`synth_engine::ddsp_post` (`vDSP_fft_zrip` 65-Band FFT-OLA Noise + FP32 `exp_sigmoid` + IDCT Transients)**:
+  - **65-Band Filtered Noise (512-pt FFT-OLA)** via Apple Accelerate `vDSP_fft_zrip` (`realp[0]=DC`, `imagp[0]=Nyquist`, `1/(2N)` scaling) runs in **2.17 µs per 512 samples** on M4 (measured live).
+  - **CPU FP32 `exp_sigmoid`** from raw IEEE 754 binary16 (`u16`) ANE logits eliminates the `6.1e-5` FP16 underflow buzz floor.
+  - **Velocity-Conditioned 24 ms Type-III IDCT Note-On Transient Burst** pre-allocated per voice (0 audio-thread allocations) for crisp physical attacks.
+- **Live Stiff-Body Timoshenko `B` Reinsch Routing in `SynthEngine`**: When a cloned `TimbreDna` (`B > 0`) is hot-swapped onto the ANE, active voices automatically route through per-voice **4-Chain ARM64 NEON Reinsch** oscillators (`f_m = m·F0·√(1 + B·m²)`), keeping full **ANE + 16-voice Reinsch + 65-Band FFT-OLA** at **117.2 µs (1.01% of budget = 99× RT)**.
+- **Sub-Second ANE Idle Keep-Alive Pulse**: Fires a 66 µs keep-alive pulse every 400 ms of silence so macOS never drops the M4 ANE into `ANE_POWER_STATE_ALL_OFF` (~260 ms cold re-wake stall between phrases).
 
 ## What's New in v2.2 — Live Mic Cloning, Interactive Silicon X-Ray & Audio QA
 

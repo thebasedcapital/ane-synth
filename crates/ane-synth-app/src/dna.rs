@@ -326,7 +326,7 @@ fn deploy_and_render_dna(dna: &TimbreDna, render_path: Option<&PathBuf>) {
 fn run_silicon_xray(iters: usize) {
     let info = AneKernel::device_info();
     println!("╔══════════════════════════════════════════════════════════════════════════╗");
-    println!("║              ANE-SYNTH v2.2 — LIVE SILICON X-RAY KILL-SWITCH             ║");
+    println!("║              ANE-SYNTH v2.3 — LIVE SILICON X-RAY KILL-SWITCH             ║");
     println!("╠══════════════════════════════════════════════════════════════════════════╣");
     println!(
         "║ Hardware: {:<12} | ANE Cores: {:<2} | DSP Backend: {:<19} ║",
@@ -453,20 +453,39 @@ fn run_silicon_xray(iters: usize) {
     r_times.sort_by(|a, b| a.total_cmp(b));
     let reinsch_p50 = r_times[r_times.len() / 2];
 
+    // 3. 65-Band Filtered Noise FFT-OLA (Apple Accelerate vDSP_fft_zrip, 2 hops = 512 samples)
+    let mut noise_synth = synth_engine::ddsp_post::FilteredNoiseSynth::new(0x1234);
+    let noise_bands = [0.25f32; synth_engine::ddsp_post::NOISE_NUM_BANDS];
+    let mut noise_hop = [0.0f32; synth_engine::ddsp_post::NOISE_HOP_SIZE];
+    for _ in 0..20 {
+        noise_synth.process_hop(&noise_bands, &mut noise_hop);
+    }
+    let mut n_times = Vec::with_capacity(iters);
+    for _ in 0..iters {
+        let t = Instant::now();
+        noise_synth.process_hop(&noise_bands, &mut noise_hop);
+        noise_synth.process_hop(&noise_bands, &mut noise_hop);
+        std::hint::black_box(&noise_hop);
+        n_times.push(t.elapsed().as_secs_f64() * 1e6);
+    }
+    n_times.sort_by(|a, b| a.total_cmp(b));
+    let noise_p50 = n_times[n_times.len() / 2];
+
     let speedup = if ane_p50 > 0.0 { cpu_mlp_us / ane_p50 } else { 0.0 };
     let budget_us = 11_610.0;
-    let total_ane_us = ane_p50 + reinsch_p50 * 16.0;
+    let total_ane_us = ane_p50 + reinsch_p50 * 16.0 + noise_p50;
 
     println!("\n  [NEURAL NETWORK: 16 voices x 16 frames SwiGLU DDSP]");
     println!("    Apple M4 ANE (live)   : {ane_p50:>8.1} µs p50 | {ane_p99:>6.1} µs p99 | {:.0}x RT headroom", budget_us / ane_p50.max(0.1));
     println!("    CPU Kill-Switch (FP32): {cpu_mlp_us:>8.1} µs avg | {speedup:>5.1}x SLOWER than ANE");
-    println!("\n  [OSCILLATOR DSP: 64 partials x 512 samples]");
+    println!("\n  [OSCILLATOR + DDSP POST-PROCESSING: 512 samples]");
     println!("    Reinsch 4-Chain NEON  : {reinsch_p50:>8.2} µs/voice ({:.1} µs for 16 voices) | >140 dBFS C2 bass", reinsch_p50 * 16.0);
+    println!("    65-Band FFT-OLA Noise : {noise_p50:>8.2} µs/512smp ({})", noise_synth.fft_backend());
     println!("\n  [TIMBRE DNA HOT-SWAP]");
     println!("    Cold MIL Compile      : {compile_ms:>8.1} ms");
     println!("    Orion Delta DNA Swap  : {swap_ms:>8.2} ms ({:.1}x faster, 106-byte URI)", compile_ms / swap_ms.max(0.01));
     println!("\n  [TOTAL REAL-TIME BUDGET @ 512 smp / 44.1 kHz = 11,610 µs]");
-    println!("    ANE + 16v Reinsch     : {total_ane_us:>8.1} µs ({:.2}% of budget = {:.0}x RT)", 100.0 * total_ane_us / budget_us, budget_us / total_ane_us.max(0.1));
+    println!("    ANE + 16v + Noise OLA : {total_ane_us:>8.1} µs ({:.2}% of budget = {:.0}x RT)", 100.0 * total_ane_us / budget_us, budget_us / total_ane_us.max(0.1));
 }
 
 fn main() {
